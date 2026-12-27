@@ -2,29 +2,39 @@ package tools
 
 import (
 	"fmt"
+	"sync"
 	"time"
 )
 
+// ShowProcess prints "<process> working" followed by a dot every second until
+// the returned stop function is called. stop() ends the dots immediately,
+// finishes the line, and waits for the printer to exit so whatever you print
+// next appears cleanly on its own line. stop() is safe to call more than once.
 func ShowProcess(process string) func() {
-	status := false
+	stop := make(chan struct{})
+	done := make(chan struct{})
+
 	go func() {
+		defer close(done)
+		fmt.Printf("%s working", process)
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
 		for {
-			if status {
+			select {
+			case <-stop:
+				fmt.Println()
 				return
+			case <-ticker.C:
+				fmt.Print(".")
 			}
-			for i := range 100 {
-				if i == 0 {
-					fmt.Printf("%s working", process)
-				} else {
-					fmt.Print(".")
-				}
-				time.Sleep(time.Millisecond * 1000)
-			}
-			fmt.Print("\n")
 		}
 	}()
+
+	var once sync.Once
 	return func() {
-		fmt.Println("")
-		status = true
+		once.Do(func() {
+			close(stop)
+			<-done // wait for the spinner to print its newline and return
+		})
 	}
 }

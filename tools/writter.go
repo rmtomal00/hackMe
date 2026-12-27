@@ -7,6 +7,8 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -59,14 +61,34 @@ func Writer(conversation string, writerName string) error {
 	return nil
 }
 
+// Reader returns the saved notes from every run: it reads all .txt files in
+// the history folder, oldest first (filenames are timestamp-prefixed, so a
+// name sort is chronological), and concatenates them.
 func Reader() string {
-	if name == "" {
-		return ""
-	}
-	data, err := os.ReadFile(name)
+	entries, err := os.ReadDir(historyDir)
 	if err != nil {
-		fmt.Println(err.Error())
+		if !os.IsNotExist(err) {
+			fmt.Println(err.Error())
+		}
 		return ""
 	}
-	return string(data)
+
+	files := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".txt") {
+			files = append(files, e.Name())
+		}
+	}
+	sort.Strings(files)
+
+	var b strings.Builder
+	for _, f := range files {
+		data, readErr := os.ReadFile(filepath.Join(historyDir, f))
+		if readErr != nil {
+			fmt.Println(readErr.Error())
+			continue
+		}
+		fmt.Fprintf(&b, "=== %s ===\n%s\n", f, data)
+	}
+	return b.String()
 }

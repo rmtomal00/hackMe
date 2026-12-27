@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strings"
 )
 
 func CheckPackageOrIfNotInstallYouCanInstall(cmdGiven string) (string, error) {
@@ -36,18 +37,86 @@ func CheckPackageOrIfNotInstallYouCanInstall(cmdGiven string) (string, error) {
 
 type ToolCall struct {
 	Tool    string `json:"tool"`
-	Command string `json:"command"`
+	Command string `json:"command,omitempty"` // cmd_execution
+	Query   string `json:"query,omitempty"`   // web_search
+	URL     string `json:"url,omitempty"`     // read_url
+	Content string `json:"content,omitempty"` // save_note
 }
 
-var cmdToolRe = regexp.MustCompile(`\{[^{}]*"tool"\s*:\s*"cmd_execution"(?:[^{}]|\{[^{}]*\})*\}`)
+// toolCallRe matches a flat JSON object that carries a "tool" key (one level of
+// nested braces allowed), regardless of which tool it names.
+var toolCallRe = regexp.MustCompile(`\{[^{}]*"tool"\s*:\s*"[a-zA-Z_]+"(?:[^{}]|\{[^{}]*\})*\}`)
 
-func ExtractCmdExecution(text string) (*ToolCall, bool) {
-	matches := cmdToolRe.FindAllString(text, -1)
+// ExtractToolCalls returns every tool call found in the model's reply, in order.
+func ExtractToolCalls(text string) []ToolCall {
+	matches := toolCallRe.FindAllString(text, -1)
+	calls := make([]ToolCall, 0, len(matches))
 	for _, raw := range matches {
 		var call ToolCall
-		if err := json.Unmarshal([]byte(raw), &call); err == nil && call.Tool == "cmd_execution" {
-			return &call, true
+		if err := json.Unmarshal([]byte(raw), &call); err == nil && call.Tool != "" {
+			calls = append(calls, call)
+		}
+	}
+	return calls
+}
+
+// ExtractCmdExecution returns the first cmd_execution call, if any.
+func ExtractCmdExecution(text string) (*ToolCall, bool) {
+	for _, call := range ExtractToolCalls(text) {
+		if call.Tool == "cmd_execution" {
+			c := call
+			return &c, true
 		}
 	}
 	return nil, false
+}
+
+// RunTool dispatches a tool call to its implementation and returns the result
+// as text to feed back to the model. Unknown tools yield an error string.
+func RunTool(call ToolCall) string {
+	switch call.Tool {
+	case "cmd_execution":
+		out, err := CheckPackageOrIfNotInstallYouCanInstall(call.Command)
+		if err != nil {
+			return fmt.Sprintf("cmd_execution error: %v\n%s", err, out)
+		}
+		return out
+
+	case "web_search":
+		items := GetDataFromOnline(call.Query)
+		if len(items) == 0 {
+			return "web_search: no results"
+		}
+		var b strings.Builder
+		for i, it := range items {
+			fmt.Fprintf(&b, "%d. %s -> %s\n", i+1, it.Title, it.Link)
+		}
+		return b.String()
+
+	case "read_url":
+		text := GetDataFromUrl(call.URL)
+		if text == "" {
+			return "read_url: empty page or fetch failed"
+		}
+		return text
+
+	case "save_note":
+		if strings.TrimSpace(call.Content) == "" {
+			return "save_note: nothing to save"
+		}
+		if err := Writer(call.Content, "agent"); err != nil {
+			return fmt.Sprintf("save_note error: %v", err)
+		}
+		return "save_note: saved to history"
+
+	case "read_notes":
+		notes := Reader()
+		if strings.TrimSpace(notes) == "" {
+			return "read_notes: no notes saved yet"
+		}
+		return notes
+
+	default:
+		return fmt.Sprintf("unknown tool: %q", call.Tool)
+	}
 }
