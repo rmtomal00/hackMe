@@ -120,7 +120,11 @@ func (s *Session) Ask(prompt string) string {
 
 		// Log the full output, but feed only a bounded slice back to the model.
 		full := tools.RunTool(call)
-		fmt.Printf("--- %s response ---\n%s\n", call.Tool, full)
+		// cmd_execution already streamed its output live to the terminal, so
+		// only echo a response recap for the other (silent) tools.
+		if call.Tool != "cmd_execution" {
+			fmt.Printf("--- %s response ---\n%s\n", call.Tool, full)
+		}
 		logEvent("tool-result:"+call.Tool, full)
 		s.messages = append(s.messages, openai.UserMessage(
 			fmt.Sprintf("Tool result for %q:\n%s", call.Tool, truncate(full, maxToolOutput))))
