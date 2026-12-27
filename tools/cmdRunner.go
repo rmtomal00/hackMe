@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"regexp"
@@ -25,16 +24,15 @@ func CheckPackageOrIfNotInstallYouCanInstall(cmdGiven string) (string, error) {
 	cmd := exec.Command("sh", "-c", cmdGiven) // or "sudo", "sh", "-c", cmdGiven
 	cmd.Stdin = os.Stdin
 
-	// Stream the command's output live to the terminal AND capture it, so you
-	// can see it is really working (not stuck) while it runs, and still get the
-	// full text back for the log and the model.
 	var out bytes.Buffer
-	live := io.MultiWriter(os.Stdout, &out)
-	cmd.Stdout = live
-	cmd.Stderr = live
+	cmd.Stdout = &out
+	cmd.Stderr = &out
 
-	fmt.Printf("$ %s\n", cmdGiven)
+	// Show a "Cmd working..." process indicator while the command runs, so you
+	// can see it is really working; it stops as soon as the command finishes.
+	stop := ShowProcess("Cmd")
 	err := cmd.Run()
+	stop()
 
 	return out.String(), err
 }
