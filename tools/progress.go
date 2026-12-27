@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-func ShowProcess() func() {
+func ShowProcess(process string) func() {
 	status := false
 	go func() {
 		for {
@@ -14,7 +14,7 @@ func ShowProcess() func() {
 			}
 			for i := range 100 {
 				if i == 0 {
-					fmt.Print("Working")
+					fmt.Printf("%s working", process)
 				} else {
 					fmt.Print(".")
 				}

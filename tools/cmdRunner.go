@@ -27,7 +27,7 @@ func CheckPackageOrIfNotInstallYouCanInstall(cmdGiven string) (string, error) {
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 
-	stop := ShowProcess()
+	stop := ShowProcess("Cmd")
 	err := cmd.Run()
 	stop()
 

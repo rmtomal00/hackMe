@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"hackMe/tools"
 	"log"
 
 	"github.com/openai/openai-go"
@@ -12,6 +13,7 @@ func GetResponse(prompt string) string {
 }
 
 func FetchResponse(prompt string) string {
+	stop := tools.ShowProcess("Agent")
 	data, errData := DeepLlmConfig.Chat.Completions.New(context.Background(), openai.ChatCompletionNewParams{
 		Model: "deepseek/deepseek-v4.1-flash-1214",
 		Messages: []openai.ChatCompletionMessageParamUnion{
@@ -29,6 +31,7 @@ func FetchResponse(prompt string) string {
 			openai.UserMessage(prompt),
 		},
 	})
+	stop()
 	if errData != nil {
 		log.Fatal(errData.Error())
 	}
