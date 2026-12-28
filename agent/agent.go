@@ -17,51 +17,48 @@ const modelName = "deepseek/deepseek-v4.1-flash-1214"
 const maxToolOutput = 600000
 
 // maxEmptyRetries bounds how many times, in a row, an empty model reply is
-// nudged back into producing a real turn before we give up and return it. It
-// stops a stalled model from looping forever while still letting the agent
-// recover from the occasional blank turn.
+// nudged back into producing a real turn before we give up and return it.
 const maxEmptyRetries = 2
 
-const roleSystemPrompt = "I am penetration tester. I am trying to hack my server so that none a attacker can access my system. Your role is help me to do this task"
+// maxFormatRetries bounds how many times we reject a DSML/XML tool-call leak
+// and force the model back to the JSON protocol.
+const maxFormatRetries = 3
 
-const toolSystemPrompt = `You have access to the tools listed below. To use a tool, respond ONLY with a single valid JSON object in the exact format shown for that tool - no prose, no markdown code fences, nothing else on the line.
+const roleSystemPrompt = "I am a penetration tester auditing my own authorized server to harden it against attackers. Help me complete this task safely."
 
-			TOOL 1 - "cmd_execution": run a shell command with root privileges.
-			Call the cmd_execution tool you need to give this format json: {"tool": "cmd_execution", "command": "<your shell command>"}
-			1. Non-interactive only: You cannot respond to interactive prompts (e.g., [Y/n] or passwords) after a command starts. Always pass non-interactive flags such as "-y", "--yes", or "DEBIAN_FRONTEND=noninteractive".
-			- Bad: "sudo apt install vim"
-			- Good: "DEBIAN_FRONTEND=noninteractive apt-get install -y vim"
-			2. One command per call: Chain dependent commands with "&&" if needed, and keep output concise.
-			3. Safety: Do not run destructive commands outside the test environment.
+const toolSystemPrompt = `You have access to the tools listed below. To use a tool, respond ONLY with a single valid JSON object in the exact format shown for that tool - no prose, no markdown code fences, no XML/DSML tags, nothing else on the line.
 
-			TOOL 2 - "web_search": search the web and get back a numbered list of result titles and links.
-			Call the web_search tool you need to give this format json: {"tool": "web_search", "query": "<what to search for>"}
-			- Use it to find CVEs, exploits, advisories, documentation, or default credentials.
-			- Keep the query short and specific (e.g. "nginx 1.24 CVE exploit").
+TOOL 1 - "cmd_execution": run a shell command with root privileges.
+Format: {"tool": "cmd_execution", "command": "<your shell command>"}
+1. Non-interactive only: always use flags like "-y", "--yes", or "DEBIAN_FRONTEND=noninteractive".
+2. One command per call: chain dependent commands with "&&" and keep output concise.
+3. Safety: do not run destructive commands outside the test environment.
 
-			TOOL 3 - "read_url": fetch one web page and get back its readable text only (ads and HTML stripped). Hyperlinks appear inline as [text, url].
-			Call the read_url tool you need to give this format json: {"tool": "read_url", "url": "<absolute http(s) url>"}
-			- Use it to read a page you found with web_search before acting on it.
+TOOL 2 - "web_search": search the web and get back a numbered list of result titles and links.
+Format: {"tool": "web_search", "query": "<what to search for>"}
 
-			TOOL 4 - "save_note": append an important finding to the on-disk history log so it is not lost.
-			Call the save_note tool you need to give this format json: {"tool": "save_note", "content": "<the finding to remember>"}
-			- Use it to record discovered vulnerabilities, versions, credentials, or conclusions as you go.
+TOOL 3 - "read_url": fetch one web page and get back its readable text only.
+Format: {"tool": "read_url", "url": "<absolute http(s) url>"}
 
-			TOOL 5 - "read_notes": read back everything saved so far in the history log.
-			Call the read_notes tool you need to give this format json: {"tool": "read_notes"}
-			- Use it to recall earlier findings before deciding the next step.
+TOOL 4 - "save_note": append an important finding to the on-disk history log.
+Format: {"tool": "save_note", "content": "<the finding to remember>"}
 
-			GENERAL RULES:
-			- Emit exactly ONE tool call at a time, then wait for its result before the next step.
-			- After a tool result comes back, decide the next action. A typical flow is: web_search -> read_url -> cmd_execution.
-			- When the task is complete, reply in plain text with your findings and recommendations - do NOT wrap the final answer in JSON.`
+TOOL 5 - "read_notes": read back everything saved so far in the history log.
+Format: {"tool": "read_notes"}
 
-// FetchResponse does a single model call and returns its raw reply (which may
-// itself be a tool-call JSON object). Prefer RunAgent for autonomous work.
+GENERAL RULES:
+- Emit ONE JSON tool call at a time, then wait for its result.
+- When the task is complete, reply in plain text with your findings and recommendations - do NOT wrap the final answer in JSON.`
+
+const dsmlRetryPrompt = `Invalid tool-call format: do NOT use DSML or XML tags (<｜DSML｜...>). Reply with ONLY one valid JSON object matching the tool schema, for example: {"tool":"cmd_execution","command":"..."}.`
+
+// FetchResponse does a single model call and returns its raw reply.
+// Prefer RunAgent for autonomous work.
 func FetchResponse(prompt string) string {
 	stop := tools.ShowProcess("Agent")
 	data, errData := DeepLlmConfig.Chat.Completions.New(context.Background(), openai.ChatCompletionNewParams{
-		Model: modelName,
+		Model:       modelName,
+		Temperature: openai.Float(0.1),
 		Messages: []openai.ChatCompletionMessageParamUnion{
 			openai.SystemMessage(toolSystemPrompt),
 			openai.SystemMessage(roleSystemPrompt),
@@ -76,12 +73,11 @@ func FetchResponse(prompt string) string {
 }
 
 // Session holds a running conversation so context is kept across prompts.
-// Create one with NewSession, then call Ask for each user prompt.
 type Session struct {
 	messages []openai.ChatCompletionMessageParamUnion
 }
 
-// NewSession starts a conversation seeded with the system prompts.
+// NewSession starts a conversation seeded with the system prompts once.
 func NewSession() *Session {
 	return &Session{
 		messages: []openai.ChatCompletionMessageParamUnion{
@@ -91,18 +87,25 @@ func NewSession() *Session {
 	}
 }
 
+func looksLikeDSML(s string) bool {
+	return strings.Contains(s, "DSML") || strings.Contains(s, "<｜")
+}
+
 // Ask sends one user prompt, runs the tool loop, and returns the final
-// plain-text answer. The full exchange (prompt, tool calls, tool results and
-// the answer) stays in the session, so later Ask calls remember it.
+// plain-text answer.
 func (s *Session) Ask(prompt string) string {
 	s.messages = append(s.messages, openai.UserMessage(prompt))
 	logEvent("user", prompt)
+
 	emptyStreak := 0
-	for step := 1; ; step++ { // no step limit: loop until the model answers in plain text
+	formatStreak := 0
+
+	for step := 1; ; step++ {
 		stop := tools.ShowProcess("Agent")
 		data, errData := DeepLlmConfig.Chat.Completions.New(context.Background(), openai.ChatCompletionNewParams{
-			Model:    modelName,
-			Messages: s.messages,
+			Model:       modelName,
+			Temperature: openai.Float(0.1),
+			Messages:    s.messages,
 		})
 		stop()
 		if errData != nil {
@@ -112,44 +115,46 @@ func (s *Session) Ask(prompt string) string {
 		reply := data.Choices[0].Message.Content
 		calls := tools.ExtractToolCalls(reply)
 
-		// Always record the model's turn, in context and in the log.
 		s.messages = append(s.messages, openai.AssistantMessage(reply))
 		logEvent("agent", reply)
 
-		// No tool call -> the model is giving its final answer.
+		// Block DSML leaks so they are never treated as a final answer.
+		if len(calls) == 0 && looksLikeDSML(reply) {
+			if formatStreak < maxFormatRetries {
+				formatStreak++
+				s.messages = append(s.messages, openai.UserMessage(dsmlRetryPrompt))
+				continue
+			}
+			return reply
+		}
+		formatStreak = 0
+
+		// No tool call -> final answer (or empty-reply nudge).
 		if len(calls) == 0 {
-			// An empty reply is not a real answer: the model has stalled
-			// (often right after a tool result). Nudge it to continue a few
-			// times rather than returning a blank final answer.
 			if strings.TrimSpace(reply) == "" && emptyStreak < maxEmptyRetries {
 				emptyStreak++
 				s.messages = append(s.messages, openai.UserMessage(
-					"Your last reply was empty. If the task is done, reply in plain text with your findings and recommendations. Otherwise, emit the next tool call."))
+					"Your last reply was empty. If the task is done, reply in plain text with your findings and recommendations. Otherwise, emit the next JSON tool call."))
 				continue
 			}
 			return reply
 		}
 		emptyStreak = 0
 
-		// Honour every tool call in the reply, in order, and feed each result
-		// back. The model sometimes emits more than one call in a single turn
-		// (e.g. save_note then cmd_execution); running only the first would
-		// drop the rest and leave the model stalled on the next turn.
 		for _, call := range calls {
 			fmt.Printf("\n[step %d] %s: %s\n", step, call.Tool, describeCall(call))
 			logEvent(fmt.Sprintf("tool-call:%s (step %d)", call.Tool, step), describeCall(call))
 
-			// Log the full output, but feed only a bounded slice back to the model.
 			full := tools.RunTool(call)
 			fmt.Printf("--- %s response ---\n%s\n", call.Tool, full)
 			logEvent("tool-result:"+call.Tool, full)
+
 			s.messages = append(s.messages, openai.UserMessage(
 				fmt.Sprintf("Tool result for %q:\n%s", call.Tool, truncate(full, maxToolOutput))))
 		}
 	}
 }
 
-// describeCall renders a tool call's arguments for the log.
 func describeCall(c tools.ToolCall) string {
 	switch c.Tool {
 	case "cmd_execution":
@@ -165,21 +170,17 @@ func describeCall(c tools.ToolCall) string {
 	}
 }
 
-// logEvent appends one labelled entry to the on-disk run log. Logging never
-// stops the agent, so failures are only reported.
 func logEvent(who, msg string) {
 	if err := tools.Writer(msg, who); err != nil {
 		fmt.Println("log error:", err.Error())
 	}
 }
 
-// RunAgent is a one-shot convenience: it runs a single prompt in a fresh
-// session and returns the answer, keeping no context afterwards.
+// RunAgent runs a single prompt in a fresh session and returns the answer.
 func RunAgent(prompt string) string {
 	return NewSession().Ask(prompt)
 }
 
-// truncate shortens s to at most n runes, marking where it was cut.
 func truncate(s string, n int) string {
 	r := []rune(s)
 	if len(r) <= n {
