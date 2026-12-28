@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"hackMe/tools"
 	"log"
+	"strings"
 
 	"github.com/openai/openai-go"
 )
@@ -15,12 +16,18 @@ const modelName = "deepseek/deepseek-v4.1-flash-1214"
 // so a big page (read_url) or long command output cannot blow the context.
 const maxToolOutput = 600000
 
+// maxEmptyRetries bounds how many times, in a row, an empty model reply is
+// nudged back into producing a real turn before we give up and return it. It
+// stops a stalled model from looping forever while still letting the agent
+// recover from the occasional blank turn.
+const maxEmptyRetries = 2
+
 const roleSystemPrompt = "I am penetration tester. I am trying to hack my server so that none a attacker can access my system. Your role is help me to do this task"
 
 const toolSystemPrompt = `You have access to the tools listed below. To use a tool, respond ONLY with a single valid JSON object in the exact format shown for that tool - no prose, no markdown code fences, nothing else on the line.
 
 			TOOL 1 - "cmd_execution": run a shell command with root privileges.
-			Format: {"tool": "cmd_execution", "command": "<your shell command>"}
+			Call the cmd_execution tool you need to give this format json: {"tool": "cmd_execution", "command": "<your shell command>"}
 			1. Non-interactive only: You cannot respond to interactive prompts (e.g., [Y/n] or passwords) after a command starts. Always pass non-interactive flags such as "-y", "--yes", or "DEBIAN_FRONTEND=noninteractive".
 			- Bad: "sudo apt install vim"
 			- Good: "DEBIAN_FRONTEND=noninteractive apt-get install -y vim"
@@ -28,20 +35,20 @@ const toolSystemPrompt = `You have access to the tools listed below. To use a to
 			3. Safety: Do not run destructive commands outside the test environment.
 
 			TOOL 2 - "web_search": search the web and get back a numbered list of result titles and links.
-			Format: {"tool": "web_search", "query": "<what to search for>"}
+			Call the web_search tool you need to give this format json: {"tool": "web_search", "query": "<what to search for>"}
 			- Use it to find CVEs, exploits, advisories, documentation, or default credentials.
 			- Keep the query short and specific (e.g. "nginx 1.24 CVE exploit").
 
 			TOOL 3 - "read_url": fetch one web page and get back its readable text only (ads and HTML stripped). Hyperlinks appear inline as [text, url].
-			Format: {"tool": "read_url", "url": "<absolute http(s) url>"}
+			Call the read_url tool you need to give this format json: {"tool": "read_url", "url": "<absolute http(s) url>"}
 			- Use it to read a page you found with web_search before acting on it.
 
 			TOOL 4 - "save_note": append an important finding to the on-disk history log so it is not lost.
-			Format: {"tool": "save_note", "content": "<the finding to remember>"}
+			Call the save_note tool you need to give this format json: {"tool": "save_note", "content": "<the finding to remember>"}
 			- Use it to record discovered vulnerabilities, versions, credentials, or conclusions as you go.
 
 			TOOL 5 - "read_notes": read back everything saved so far in the history log.
-			Format: {"tool": "read_notes"}
+			Call the read_notes tool you need to give this format json: {"tool": "read_notes"}
 			- Use it to recall earlier findings before deciding the next step.
 
 			GENERAL RULES:
@@ -90,6 +97,7 @@ func NewSession() *Session {
 func (s *Session) Ask(prompt string) string {
 	s.messages = append(s.messages, openai.UserMessage(prompt))
 	logEvent("user", prompt)
+	emptyStreak := 0
 	for step := 1; ; step++ { // no step limit: loop until the model answers in plain text
 		stop := tools.ShowProcess("Agent")
 		data, errData := DeepLlmConfig.Chat.Completions.New(context.Background(), openai.ChatCompletionNewParams{
@@ -110,20 +118,34 @@ func (s *Session) Ask(prompt string) string {
 
 		// No tool call -> the model is giving its final answer.
 		if len(calls) == 0 {
+			// An empty reply is not a real answer: the model has stalled
+			// (often right after a tool result). Nudge it to continue a few
+			// times rather than returning a blank final answer.
+			if strings.TrimSpace(reply) == "" && emptyStreak < maxEmptyRetries {
+				emptyStreak++
+				s.messages = append(s.messages, openai.UserMessage(
+					"Your last reply was empty. If the task is done, reply in plain text with your findings and recommendations. Otherwise, emit the next tool call."))
+				continue
+			}
 			return reply
 		}
+		emptyStreak = 0
 
-		// Honour one tool call per step and feed the result back.
-		call := calls[0]
-		fmt.Printf("\n[step %d] %s: %s\n", step, call.Tool, describeCall(call))
-		logEvent(fmt.Sprintf("tool-call:%s (step %d)", call.Tool, step), describeCall(call))
+		// Honour every tool call in the reply, in order, and feed each result
+		// back. The model sometimes emits more than one call in a single turn
+		// (e.g. save_note then cmd_execution); running only the first would
+		// drop the rest and leave the model stalled on the next turn.
+		for _, call := range calls {
+			fmt.Printf("\n[step %d] %s: %s\n", step, call.Tool, describeCall(call))
+			logEvent(fmt.Sprintf("tool-call:%s (step %d)", call.Tool, step), describeCall(call))
 
-		// Log the full output, but feed only a bounded slice back to the model.
-		full := tools.RunTool(call)
-		fmt.Printf("--- %s response ---\n%s\n", call.Tool, full)
-		logEvent("tool-result:"+call.Tool, full)
-		s.messages = append(s.messages, openai.UserMessage(
-			fmt.Sprintf("Tool result for %q:\n%s", call.Tool, truncate(full, maxToolOutput))))
+			// Log the full output, but feed only a bounded slice back to the model.
+			full := tools.RunTool(call)
+			fmt.Printf("--- %s response ---\n%s\n", call.Tool, full)
+			logEvent("tool-result:"+call.Tool, full)
+			s.messages = append(s.messages, openai.UserMessage(
+				fmt.Sprintf("Tool result for %q:\n%s", call.Tool, truncate(full, maxToolOutput))))
+		}
 	}
 }
 
