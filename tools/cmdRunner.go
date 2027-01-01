@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -18,26 +16,18 @@ import (
 const cmdTimeout = 30 * time.Minute
 
 func CheckPackageOrIfNotInstallYouCanInstall(cmdGiven string) (string, error) {
-	// 1. Authenticate / refresh sudo timestamp via stdin.
-	login := exec.Command("sudo", "-S", "-p", "", "-v")
-	login.Stdin = bytes.NewBufferString(os.Getenv("ROOT_PASS"))
-	var loginErr bytes.Buffer
-	login.Stderr = &loginErr
-	if err := login.Run(); err != nil {
-		return loginErr.String(), fmt.Errorf("sudo auth failed: %w", err)
+	// 1. Get the privileges the command needs (sudo on Linux, no-op on Windows).
+	if out, err := authenticate(); err != nil {
+		return out, err
 	}
 
-	// 2. Run the actual command now that the sudo ticket is cached.
-	cmd := exec.Command("sh", "-c", cmdGiven) // or "sudo", "sh", "-c", cmdGiven
+	// 2. Run the actual command in the platform's shell.
+	cmd := shellCommand(cmdGiven)
 	cmd.Stdin = os.Stdin
 
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
-
-	// Put the command in its own process group so that, on timeout, we can kill
-	// the whole tree (sh and everything it spawned), not just the sh wrapper.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	// Show a "Cmd working..." process indicator while the command runs, so you
 	// can see it is really working; it stops as soon as the command finishes.
@@ -65,20 +55,6 @@ func CheckPackageOrIfNotInstallYouCanInstall(cmdGiven string) (string, error) {
 			fmt.Sprintf("\n...[command killed after %s timeout; output above is only what it produced in that time]", cmdTimeout)
 		return result, fmt.Errorf("command timed out after %s and was killed", cmdTimeout)
 	}
-}
-
-// killProcessTree sends SIGKILL to the command's whole process group, falling
-// back to killing just the process if the group id cannot be resolved.
-func killProcessTree(cmd *exec.Cmd) {
-	if cmd.Process == nil {
-		return
-	}
-	if pgid, err := syscall.Getpgid(cmd.Process.Pid); err == nil {
-		if syscall.Kill(-pgid, syscall.SIGKILL) == nil {
-			return
-		}
-	}
-	_ = cmd.Process.Kill()
 }
 
 type ToolCall struct {

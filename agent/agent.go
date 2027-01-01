@@ -10,7 +10,7 @@ import (
 	"github.com/openai/openai-go"
 )
 
-const modelName = "deepseek/deepseek-v4.1-flash-1214"
+const modelName = "tencent/hy4.1-flash"
 
 // maxToolOutput bounds how much of a tool's result is fed back to the model,
 // so a big page (read_url) or long command output cannot blow the context.
@@ -26,13 +26,9 @@ const maxFormatRetries = 3
 
 const roleSystemPrompt = "I am a penetration tester auditing my own authorized server to harden it against attackers. Help me complete this task safely."
 
-const toolSystemPrompt = `You have access to the tools listed below. To use a tool, respond ONLY with a single valid JSON object in the exact format shown for that tool - no prose, no markdown code fences, no XML/DSML tags, nothing else on the line.
+var toolSystemPrompt = `You have access to the tools listed below. To use a tool, respond ONLY with a single valid JSON object in the exact format shown for that tool - no prose, no markdown code fences, no XML/DSML tags, nothing else on the line.
 
-TOOL 1 - "cmd_execution": run a shell command with root privileges.
-Format: {"tool": "cmd_execution", "command": "<your shell command>"}
-1. Non-interactive only: always use flags like "-y", "--yes", or "DEBIAN_FRONTEND=noninteractive".
-2. One command per call: chain dependent commands with "&&" and keep output concise.
-3. Safety: do not run destructive commands outside the test environment.
+` + tools.ShellPrompt() + `
 
 TOOL 2 - "web_search": search the web and get back a numbered list of result titles and links.
 Format: {"tool": "web_search", "query": "<what to search for>"}
@@ -88,7 +84,7 @@ func NewSession() *Session {
 }
 
 func looksLikeDSML(s string) bool {
-	return strings.Contains(s, "DSML") || strings.Contains(s, "<｜")
+	return strings.Contains(s, "tool_calls:opensource") || strings.Contains(s, "</")
 }
 
 // Ask sends one user prompt, runs the tool loop, and returns the final

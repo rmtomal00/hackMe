@@ -37,10 +37,23 @@ printf 'quit\n' | DEEPSEEK=placeholder go run .
 
 You should see the `hackMe agent` banner and a `>` prompt, then return to your shell. This checks compilation, configuration loading, and interactive startup. The CLI checks for a nonempty `DEEPSEEK` value at startup, so the placeholder is sufficient. The queued `quit` exits before the first API request. This check needs neither a live credential nor a browser.
 
+## Windows quick start
+
+Install Go 1.27.5 or later and have Chrome or Edge available (Edge ships with Windows). In PowerShell, from the project root:
+
+```powershell
+go build -o hackMe.exe .
+.\hackMe.exe
+```
+
+To build the Windows executable from Linux instead, run `GOOS=windows GOARCH=amd64 go build -o hackMe.exe .` and copy `hackMe.exe` to the Windows machine. Keep `.env` in the directory you launch it from. Only `DEEPSEEK` is needed; `ROOT_PASS` is not used on Windows.
+
+Commands run in Windows PowerShell. If hackMe is not already elevated, an interactive session asks whether to restart as Administrator. Answer `y` and accept the UAC prompt, and it continues in a new Administrator window. Put `DEEPSEEK` in `.env` for this, because a variable set only in the current terminal does not reach the new window. Single-prompt mode does not ask, so start it from an Administrator terminal when you need admin rights.
+
 ## Runtime behavior
 
 - **Entry point.** [main.go](main.go) implements interactive sessions and single-prompt mode. Interactive sessions retain conversation context until the process exits. Typing `exit` or `quit` at the prompt ends the session.
-- **Tool execution.** [agent/agent.go](agent/agent.go) dispatches model-selected tools and sends their results back to the model. The current CLI has no read-only mode. The shell tool attempts sudo authentication and then passes the selected command to the local shell.
+- **Tool execution.** [agent/agent.go](agent/agent.go) dispatches model-selected tools and sends their results back to the model. The current CLI has no read-only mode. On Linux, the shell tool attempts sudo authentication and then passes the selected command to `sh`. On Windows, it passes the command to PowerShell with the rights hackMe was started with.
 - **Session history.** On the first submitted prompt, the CLI creates a timestamped text file in `history/` under the working directory. It stores prompts, replies, tool calls, and full tool output there. The notes reader can load logs from earlier runs, so treat the directory as sensitive.
 
 ## License
